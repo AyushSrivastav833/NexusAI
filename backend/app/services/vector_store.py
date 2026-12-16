@@ -6,7 +6,10 @@ from app.core.config import settings
 
 @lru_cache
 def client():
-    return QdrantClient(url=settings.qdrant_url)
+    return QdrantClient(
+        url=settings.qdrant_url,
+        api_key=settings.qdrant_api_key or None
+    )
 
 
 def ensure_collection(vector_size: int):

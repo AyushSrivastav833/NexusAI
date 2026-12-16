@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://nexus:nexuspassword@localhost:5432/nexus"
     qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
     qdrant_collection: str = "nexus_chunks_hybrid"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash" 
