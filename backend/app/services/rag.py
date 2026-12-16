@@ -2,24 +2,26 @@
 import uuid
 from functools import lru_cache
 
-from sentence_transformers import SentenceTransformer
-from fastembed import SparseTextEmbedding
+from fastembed import TextEmbedding, SparseTextEmbedding
 from qdrant_client import models
 from pypdf import PdfReader
 from docx import Document as DocxDocument
 
 from app.services import vector_store
-from app.core.config import settings
 
 
 @lru_cache
 def embedder():
-    return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+    return TextEmbedding(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
 
 
 @lru_cache
 def sparse_embedder():
-    return SparseTextEmbedding(model_name="Qdrant/bm25")
+    return SparseTextEmbedding(
+        model_name="Qdrant/bm25"
+    )
 
 
 def extract_pages(path: str, filename: str):
@@ -27,7 +29,10 @@ def extract_pages(path: str, filename: str):
 
     if ext == "pdf":
         reader = PdfReader(path)
-        return [(i + 1, page.extract_text() or "") for i, page in enumerate(reader.pages)]
+        return [
+            (i + 1, page.extract_text() or "")
+            for i, page in enumerate(reader.pages)
+        ]
 
     if ext == "docx":
         doc = DocxDocument(path)
@@ -62,30 +67,46 @@ def chunk_text(text: str, size: int = 1000, overlap: int = 150):
     return chunks
 
 
-def ingest(path: str, filename: str, document_id: str, organization_id: str):
+def ingest(
+    path: str,
+    filename: str,
+    document_id: str,
+    organization_id: str
+):
     records = []
 
     for page, text in extract_pages(path, filename):
         for chunk in chunk_text(text):
-            records.append({"text": chunk, "page": page})
+            records.append({
+                "text": chunk,
+                "page": page
+            })
 
     if not records:
-        raise ValueError("No extractable text found in document. Scanned PDFs need OCR.")
+        raise ValueError(
+            "No extractable text found. Scanned PDFs need OCR."
+        )
 
-    texts = [r["text"] for r in records]
+    texts = [record["text"] for record in records]
 
-    dense_vectors = embedder().encode(
-        texts,
-        normalize_embeddings=True
-    ).tolist()
+    # Generate dense embeddings
+    dense_vectors = [
+        vector.tolist()
+        for vector in embedder().embed(texts)
+    ]
 
-    sparse_vectors = list(sparse_embedder().embed(texts))
+    # Generate sparse embeddings
+    sparse_vectors = list(
+        sparse_embedder().embed(texts)
+    )
 
     vector_store.ensure_collection(len(dense_vectors[0]))
 
     points = []
 
-    for record, dense, sparse in zip(records, dense_vectors, sparse_vectors):
+    for record, dense, sparse in zip(
+        records, dense_vectors, sparse_vectors
+    ):
         points.append(
             models.PointStruct(
                 id=str(uuid.uuid4()),
@@ -111,13 +132,20 @@ def ingest(path: str, filename: str, document_id: str, organization_id: str):
     return len(points)
 
 
-def retrieve(question: str, organization_id: str, limit: int = 8):
-    dense_vector = embedder().encode(
-        question,
-        normalize_embeddings=True
+def retrieve(
+    question: str,
+    organization_id: str,
+    limit: int = 8
+):
+    # Generate dense query embedding
+    dense_vector = next(
+        embedder().query_embed(question)
     ).tolist()
 
-    sparse_vector = next(sparse_embedder().query_embed(question))
+    # Generate sparse query embedding
+    sparse_vector = next(
+        sparse_embedder().query_embed(question)
+    )
 
     sparse_query = models.SparseVector(
         indices=sparse_vector.indices.tolist(),
@@ -133,10 +161,10 @@ def retrieve(question: str, organization_id: str, limit: int = 8):
 
     return [
         {
-            "text": h.payload["text"],
-            "filename": h.payload["filename"],
-            "page": h.payload["page"],
-            "score": float(h.score)
+            "text": hit.payload["text"],
+            "filename": hit.payload["filename"],
+            "page": hit.payload["page"],
+            "score": float(hit.score)
         }
-        for h in hits
+        for hit in hits
     ]

@@ -1,6 +1,8 @@
 
 from functools import lru_cache
+
 from qdrant_client import QdrantClient, models
+
 from app.core.config import settings
 
 
@@ -8,7 +10,8 @@ from app.core.config import settings
 def client():
     return QdrantClient(
         url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key or None
+        api_key=settings.qdrant_api_key or None,
+        timeout=30
     )
 
 
@@ -16,31 +19,57 @@ def ensure_collection(vector_size: int):
     q = client()
     collection = settings.qdrant_collection
 
-    if not q.collection_exists(collection):
-        q.create_collection(
-            collection_name=collection,
-            vectors_config={
-                "dense": models.VectorParams(
-                    size=vector_size,
-                    distance=models.Distance.COSINE
-                )
-            },
-            sparse_vectors_config={
-                "sparse": models.SparseVectorParams(
-                    modifier=models.Modifier.IDF
-                )
-            }
-        )
+    if q.collection_exists(collection):
+        info = q.get_collection(collection)
+
+        vectors = info.config.params.vectors
+
+        if not isinstance(vectors, dict) or not {
+            "dense"
+        }.issubset(vectors.keys()):
+            raise RuntimeError(
+                f"Collection '{collection}' has an incompatible "
+                "vector configuration. Create a new hybrid collection."
+            )
+
+        if info.config.params.sparse_vectors is None or "sparse" not in info.config.params.sparse_vectors:
+            raise RuntimeError(
+                f"Collection '{collection}' is missing its sparse vector. "
+                "Create a new hybrid collection."
+            )
+
+        return
+
+    q.create_collection(
+        collection_name=collection,
+        vectors_config={
+            "dense": models.VectorParams(
+                size=vector_size,
+                distance=models.Distance.COSINE
+            )
+        },
+        sparse_vectors_config={
+            "sparse": models.SparseVectorParams(
+                modifier=models.Modifier.IDF
+            )
+        }
+    )
 
 
 def upsert_chunks(points):
     client().upsert(
         collection_name=settings.qdrant_collection,
-        points=points
+        points=points,
+        wait=True
     )
 
 
-def search_hybrid(dense_vector, sparse_vector, organization_id: str, limit: int = 8):
+def search_hybrid(
+    dense_vector,
+    sparse_vector,
+    organization_id: str,
+    limit: int = 8
+):
     q = client()
 
     query_filter = models.Filter(
@@ -92,5 +121,6 @@ def delete_document(document_id: str, organization_id: str):
                     match=models.MatchValue(value=organization_id)
                 )
             ]
-        )
+        ),
+        wait=True
     )
