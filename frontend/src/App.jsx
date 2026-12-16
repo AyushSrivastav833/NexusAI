@@ -1,0 +1,106 @@
+import { useEffect, useState } from 'react'
+import { UploadCloud, MessageSquare, Files, LogOut, Sparkles, Send, Trash2, ShieldCheck, Building2 } from 'lucide-react'
+import api from './api'
+
+const initialForm = { name: '', email: '', password: '', organization_name: '' }
+
+export default function App() {
+  const [user, setUser] = useState(() => JSON.parse(localStorage.getItem('nexus_user') || 'null'))
+  const [mode, setMode] = useState('login')
+  const [form, setForm] = useState(initialForm)
+  const [tab, setTab] = useState('chat')
+  const [docs, setDocs] = useState([])
+  const [question, setQuestion] = useState('')
+  const [messages, setMessages] = useState([])
+  const [conversationId, setConversationId] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const saveAuth = data => {
+    localStorage.setItem('nexus_token', data.access_token)
+    localStorage.setItem('nexus_user', JSON.stringify(data.user))
+    setUser(data.user); setError('')
+  }
+  const logout = () => {
+    localStorage.removeItem('nexus_token'); localStorage.removeItem('nexus_user')
+    setUser(null); setMessages([]); setConversationId(null)
+  }
+  const loadDocs = async () => {
+    try { const { data } = await api.get('/documents'); setDocs(data) } catch (e) { setError(e.response?.data?.detail || 'Could not load documents') }
+  }
+  useEffect(() => { if (user) loadDocs() }, [user])
+
+  const authenticate = async e => {
+    e.preventDefault(); setBusy(true); setError('')
+    try {
+      const endpoint = mode === 'login' ? '/auth/login' : '/auth/register'
+      const payload = mode === 'login'
+        ? { email: form.email, password: form.password }
+        : form
+      const { data } = await api.post(endpoint, payload); saveAuth(data)
+    } catch (e) { setError(e.response?.data?.detail || 'Authentication failed') }
+    finally { setBusy(false) }
+  }
+
+  const upload = async e => {
+    const file = e.target.files?.[0]; if (!file) return
+    const body = new FormData(); body.append('file', file); setBusy(true); setError('')
+    try { await api.post('/documents/upload', body); await loadDocs() }
+    catch (e) { setError(e.response?.data?.detail || 'Upload failed') }
+    finally { setBusy(false); e.target.value = '' }
+  }
+
+  const ask = async e => {
+    e.preventDefault(); if (!question.trim()) return
+    const q = question.trim(); setQuestion(''); setMessages(m => [...m, { role: 'user', content: q }]); setBusy(true); setError('')
+    try {
+      const { data } = await api.post('/chat', { question: q, conversation_id: conversationId })
+      setConversationId(data.conversation_id)
+      setMessages(m => [...m, { role: 'assistant', content: data.answer, sources: data.sources }])
+    } catch (e) { setError(e.response?.data?.detail || 'Could not get an answer') }
+    finally { setBusy(false) }
+  }
+
+  const remove = async id => {
+    try { await api.delete(`/documents/${id}`); await loadDocs() }
+    catch (e) { setError(e.response?.data?.detail || 'Delete failed') }
+  }
+
+  if (!user) return <main className="auth-wrap"><section className="auth-card">
+    <div className="brand"><div className="brand-icon"><Sparkles size={22}/></div><div><h1>NexusAI</h1><p>Enterprise Knowledge Intelligence</p></div></div>
+    <h2>{mode === 'login' ? 'Welcome back' : 'Create your workspace'}</h2>
+    <p className="muted">Ask questions across your organization's knowledge.</p>
+    <form onSubmit={authenticate} className="stack">
+      {mode === 'register' && <><input required placeholder="Your name" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><input required placeholder="Organization name" value={form.organization_name} onChange={e=>setForm({...form,organization_name:e.target.value})}/></>}
+      <input required type="email" placeholder="Work email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/>
+      <input required minLength="8" type="password" placeholder="Password (8+ characters)" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/>
+      <button className="primary" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
+    </form>
+    <button className="link-btn" onClick={()=>setMode(mode === 'login' ? 'register' : 'login')}>{mode === 'login' ? 'New here? Create an account' : 'Already registered? Sign in'}</button>
+    {error && <div className="error">{error}</div>}
+  </section></main>
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-icon"><Sparkles size={20}/></div><div><h1>NexusAI</h1><p>Knowledge workspace</p></div></div>
+      <div className="org"><Building2 size={16}/><span>{user.organization_id.slice(0, 8)} workspace</span></div>
+      <button className={tab==='chat'?'nav active':'nav'} onClick={()=>setTab('chat')}><MessageSquare size={17}/> AI Assistant</button>
+      <button className={tab==='docs'?'nav active':'nav'} onClick={()=>setTab('docs')}><Files size={17}/> Knowledge Base <span className="count">{docs.length}</span></button>
+      <div className="sidebar-bottom"><div className="secure"><ShieldCheck size={16}/> Organization-scoped search</div><div className="user-row"><div className="avatar">{user.name?.[0]?.toUpperCase()}</div><div className="user-meta"><b>{user.name}</b><small>{user.role}</small></div><button title="Sign out" className="icon-btn" onClick={logout}><LogOut size={17}/></button></div></div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div><span className="eyebrow">WORKSPACE / {tab.toUpperCase()}</span><h2>{tab === 'chat' ? 'Knowledge Assistant' : 'Knowledge Base'}</h2></div><div className="status"><i/> AI workspace</div></header>
+      {error && <div className="error global-error">{error}<button onClick={()=>setError('')}>×</button></div>}
+      {tab === 'docs' ? <section className="content">
+        <div className="section-head"><div><h3>Your documents</h3><p className="muted">Upload internal knowledge to make it searchable.</p></div><label className="primary upload-btn"><UploadCloud size={17}/> Upload document<input hidden type="file" accept=".pdf,.docx,.txt" onChange={upload}/></label></div>
+        <div className="info-banner">Supported: PDF, DOCX, TXT · Maximum 20 MB · Scanned PDFs require OCR before upload.</div>
+        <div className="doc-list">{docs.map(d=><div className="doc-row" key={d.id}><div className="file-icon"><Files/></div><div className="doc-info"><b>{d.filename}</b><small>{d.chunk_count} chunks · {d.status}</small></div><span className={d.status==='ready'?'pill ready':'pill'}>{d.status}</span><button className="icon-btn danger" onClick={()=>remove(d.id)} title="Delete document"><Trash2 size={17}/></button></div>)}{!docs.length && <div className="empty"><Files size={34}/><b>No documents yet</b><p>Upload your first company document to get started.</p></div>}</div>
+      </section> : <section className="chat-layout">
+        <div className="chat-intro"><div className="hero-icon"><Sparkles size={24}/></div><h3>Ask your company's knowledge</h3><p>Get answers grounded in your uploaded documents, with source references.</p><div className="suggestions">{['What is our leave policy?','Summarize the uploaded documents','What are the key security guidelines?'].map(s=><button key={s} onClick={()=>setQuestion(s)}>{s} <span>↗</span></button>)}</div></div>
+        <div className="messages">{messages.map((m,i)=><div className={`message ${m.role}`} key={i}><div className="message-avatar">{m.role==='assistant'?<Sparkles size={16}/>:user.name?.[0]?.toUpperCase()}</div><div className="bubble"><b>{m.role==='assistant'?'NexusAI':'You'}</b><p>{m.content}</p>{m.sources?.length>0 && <div className="sources"><strong>Retrieved sources</strong>{m.sources.map((s,j)=><div className="source" key={j}><span>{s.filename} · page {s.page}</span><small>Similarity {(s.score*100).toFixed(1)}%</small><p>{s.text.slice(0,220)}…</p></div>)}</div>}</div></div>)}</div>
+        <form className="composer" onSubmit={ask}><textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Ask a question about your company's documents…" rows="1" onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask(e)}}}/><button className="send" disabled={busy || !question.trim()}><Send size={18}/></button></form>
+        <p className="disclaimer">NexusAI can make mistakes. Verify important information against the cited source documents.</p>
+      </section>}
+    </main>
+  </div>
+}

@@ -1,0 +1,93 @@
+
+from functools import lru_cache
+from qdrant_client import QdrantClient, models
+from app.core.config import settings
+
+
+@lru_cache
+def client():
+    return QdrantClient(url=settings.qdrant_url)
+
+
+def ensure_collection(vector_size: int):
+    q = client()
+    collection = settings.qdrant_collection
+
+    if not q.collection_exists(collection):
+        q.create_collection(
+            collection_name=collection,
+            vectors_config={
+                "dense": models.VectorParams(
+                    size=vector_size,
+                    distance=models.Distance.COSINE
+                )
+            },
+            sparse_vectors_config={
+                "sparse": models.SparseVectorParams(
+                    modifier=models.Modifier.IDF
+                )
+            }
+        )
+
+
+def upsert_chunks(points):
+    client().upsert(
+        collection_name=settings.qdrant_collection,
+        points=points
+    )
+
+
+def search_hybrid(dense_vector, sparse_vector, organization_id: str, limit: int = 8):
+    q = client()
+
+    query_filter = models.Filter(
+        must=[
+            models.FieldCondition(
+                key="organization_id",
+                match=models.MatchValue(value=organization_id)
+            )
+        ]
+    )
+
+    results = q.query_points(
+        collection_name=settings.qdrant_collection,
+        prefetch=[
+            models.Prefetch(
+                query=dense_vector,
+                using="dense",
+                filter=query_filter,
+                limit=limit * 2
+            ),
+            models.Prefetch(
+                query=sparse_vector,
+                using="sparse",
+                filter=query_filter,
+                limit=limit * 2
+            )
+        ],
+        query=models.FusionQuery(
+            fusion=models.Fusion.RRF
+        ),
+        limit=limit,
+        with_payload=True
+    )
+
+    return results.points
+
+
+def delete_document(document_id: str, organization_id: str):
+    client().delete(
+        collection_name=settings.qdrant_collection,
+        points_selector=models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="document_id",
+                    match=models.MatchValue(value=document_id)
+                ),
+                models.FieldCondition(
+                    key="organization_id",
+                    match=models.MatchValue(value=organization_id)
+                )
+            ]
+        )
+    )

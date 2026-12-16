@@ -1,0 +1,15 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    database_url: str = "postgresql+psycopg://nexus:nexuspassword@localhost:5432/nexus"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_collection: str = "nexus_chunks_hybrid"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash" 
+    secret_key: str = "development-only-change-me"
+    access_token_minutes: int = 1440
+    upload_dir: str = "./uploads"
+    frontend_origin: str = "http://localhost:5173"
+    model_config = SettingsConfigDict(env_file="../.env", extra="ignore")
+
+settings = Settings()

@@ -1,0 +1,109 @@
+import os, uuid, shutil
+from pathlib import Path
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+from app.core.config import settings
+from app.core.security import hash_password, verify_password, create_access_token, get_current_user
+from app.db.database import Base, engine, get_db
+from app.db.models import User, Organization, Document, Conversation, Message
+from app.schemas import RegisterRequest, LoginRequest, AuthResponse, UserResponse, ChatRequest
+from app.services.rag import ingest, retrieve
+from app.services.llm import answer_question
+from app.services.vector_store import delete_document
+
+app = FastAPI(title="NexusAI API", version="1.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_origin], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+Base.metadata.create_all(bind=engine)
+Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "NexusAI"}
+
+@app.post("/api/v1/auth/register", response_model=AuthResponse)
+def register(body: RegisterRequest, db: Session = Depends(get_db)):
+    if db.scalar(select(User).where(User.email == body.email.lower())):
+        raise HTTPException(409, "Email already registered")
+    org = Organization(id=str(uuid.uuid4()), name=body.organization_name)
+    user = User(id=str(uuid.uuid4()), name=body.name, email=body.email.lower(),
+                password_hash=hash_password(body.password), role="admin", organization_id=org.id)
+    db.add_all([org, user]); db.commit(); db.refresh(user)
+    return {"access_token": create_access_token(user), "user": user}
+
+@app.post("/api/v1/auth/login", response_model=AuthResponse)
+def login(body: LoginRequest, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == body.email.lower()))
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Incorrect email or password")
+    return {"access_token": create_access_token(user), "user": user}
+
+@app.get("/api/v1/documents")
+def list_documents(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    docs = db.scalars(select(Document).where(Document.organization_id == user.organization_id).order_by(Document.created_at.desc())).all()
+    return [{"id": d.id, "filename": d.filename, "status": d.status, "chunk_count": d.chunk_count, "created_at": d.created_at} for d in docs]
+
+@app.post("/api/v1/documents/upload")
+def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    filename = Path(file.filename or "upload").name
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext not in {"pdf", "docx", "txt"}:
+        raise HTTPException(400, "Only PDF, DOCX and TXT files are supported")
+    if not file.size or file.size > 20 * 1024 * 1024:
+        raise HTTPException(400, "File must be non-empty and no larger than 20 MB")
+    doc_id = str(uuid.uuid4())
+    org_dir = Path(settings.upload_dir) / user.organization_id
+    org_dir.mkdir(parents=True, exist_ok=True)
+    path = org_dir / f"{doc_id}_{filename}"
+    with path.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+    doc = Document(id=doc_id, filename=filename, stored_path=str(path), status="processing",
+                   organization_id=user.organization_id, uploaded_by=user.id)
+    db.add(doc); db.commit()
+    try:
+        count = ingest(str(path), filename, doc_id, user.organization_id)
+        doc.status, doc.chunk_count = "ready", count
+        db.commit()
+    except Exception as exc:
+        doc.status = "failed"; db.commit()
+        raise HTTPException(422, f"Document processing failed: {str(exc)}")
+    return {"id": doc.id, "filename": doc.filename, "status": doc.status, "chunk_count": doc.chunk_count}
+
+@app.delete("/api/v1/documents/{document_id}")
+def remove_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.organization_id == user.organization_id))
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    delete_document(doc.id, user.organization_id)
+    try: os.remove(doc.stored_path)
+    except OSError: pass
+    db.delete(doc); db.commit()
+    return {"deleted": True}
+
+@app.post("/api/v1/chat")
+def chat(body: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if body.conversation_id:
+        conv = db.scalar(select(Conversation).where(Conversation.id == body.conversation_id,
+            Conversation.user_id == user.id, Conversation.organization_id == user.organization_id))
+        if not conv: raise HTTPException(404, "Conversation not found")
+    else:
+        conv = Conversation(id=str(uuid.uuid4()), user_id=user.id, organization_id=user.organization_id,
+                            title=body.question[:80])
+        db.add(conv); db.commit()
+    db.add(Message(id=str(uuid.uuid4()), conversation_id=conv.id, role="user", content=body.question))
+    contexts = retrieve(body.question, user.organization_id)
+    response = answer_question(body.question, contexts)
+    assistant_message = Message(id=str(uuid.uuid4()), conversation_id=conv.id, role="assistant", content=response)
+    db.add(assistant_message); db.commit()
+    return {"conversation_id": conv.id, "message_id": assistant_message.id, "answer": response,
+            "sources": contexts}
+
+@app.get("/api/v1/chat/history")
+def chat_history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    convs = db.scalars(select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.created_at.desc())).all()
+    result = []
+    for c in convs:
+        msgs = db.scalars(select(Message).where(Message.conversation_id == c.id).order_by(Message.created_at)).all()
+        result.append({"id": c.id, "title": c.title, "messages": [{"role": m.role, "content": m.content} for m in msgs]})
+    return result
