@@ -1,6 +1,7 @@
 import os, uuid, shutil
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -38,6 +39,21 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(401, "Incorrect email or password")
     return {"access_token": create_access_token(user), "user": user}
+
+@app.post("/api/v1/auth/token")
+def login_for_swagger(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
+    user = db.scalar(select(User).where(User.email == form_data.username.lower()))
+
+    if not user or not verify_password(form_data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
+
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer"
+    }
 
 @app.get("/api/v1/documents")
 def list_documents(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
