@@ -15,6 +15,7 @@ def client():
     )
 
 
+
 def ensure_collection(vector_size: int):
     q = client()
     collection = settings.qdrant_collection
@@ -24,36 +25,46 @@ def ensure_collection(vector_size: int):
 
         vectors = info.config.params.vectors
 
-        if not isinstance(vectors, dict) or not {
-            "dense"
-        }.issubset(vectors.keys()):
+        if not isinstance(vectors, dict) or "dense" not in vectors:
             raise RuntimeError(
                 f"Collection '{collection}' has an incompatible "
                 "vector configuration. Create a new hybrid collection."
             )
 
-        if info.config.params.sparse_vectors is None or "sparse" not in info.config.params.sparse_vectors:
+        if (
+            info.config.params.sparse_vectors is None
+            or "sparse" not in info.config.params.sparse_vectors
+        ):
             raise RuntimeError(
                 f"Collection '{collection}' is missing its sparse vector. "
                 "Create a new hybrid collection."
             )
 
-        return
+    else:
+        q.create_collection(
+            collection_name=collection,
+            vectors_config={
+                "dense": models.VectorParams(
+                    size=vector_size,
+                    distance=models.Distance.COSINE
+                )
+            },
+            sparse_vectors_config={
+                "sparse": models.SparseVectorParams(
+                    modifier=models.Modifier.IDF
+                )
+            }
+        )
 
-    q.create_collection(
-        collection_name=collection,
-        vectors_config={
-            "dense": models.VectorParams(
-                size=vector_size,
-                distance=models.Distance.COSINE
-            )
-        },
-        sparse_vectors_config={
-            "sparse": models.SparseVectorParams(
-                modifier=models.Modifier.IDF
-            )
-        }
-    )
+    # Create indexes on both existing and newly created collections.
+    for field in ["organization_id", "document_id"]:
+        q.create_payload_index(
+            collection_name=collection,
+            field_name=field,
+            field_schema=models.PayloadSchemaType.KEYWORD,
+            wait=True
+        )
+
 
 
 def upsert_chunks(points):
