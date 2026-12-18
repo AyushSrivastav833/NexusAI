@@ -15,6 +15,18 @@ def client():
     )
 
 
+def ensure_payload_indexes(q):
+    """Ensure required filtering indexes exist in Qdrant."""
+    collection = settings.qdrant_collection
+
+    for field in ["organization_id", "document_id"]:
+        q.create_payload_index(
+            collection_name=collection,
+            field_name=field,
+            field_schema=models.PayloadSchemaType.KEYWORD,
+            wait=True
+        )
+
 
 def ensure_collection(vector_size: int):
     q = client()
@@ -22,7 +34,6 @@ def ensure_collection(vector_size: int):
 
     if q.collection_exists(collection):
         info = q.get_collection(collection)
-
         vectors = info.config.params.vectors
 
         if not isinstance(vectors, dict) or "dense" not in vectors:
@@ -56,15 +67,7 @@ def ensure_collection(vector_size: int):
             }
         )
 
-    # Create indexes on both existing and newly created collections.
-    for field in ["organization_id", "document_id"]:
-        q.create_payload_index(
-            collection_name=collection,
-            field_name=field,
-            field_schema=models.PayloadSchemaType.KEYWORD,
-            wait=True
-        )
-
+    ensure_payload_indexes(q)
 
 
 def upsert_chunks(points):
@@ -82,6 +85,9 @@ def search_hybrid(
     limit: int = 8
 ):
     q = client()
+
+    # Ensure the organization filter index exists before searching.
+    ensure_payload_indexes(q)
 
     query_filter = models.Filter(
         must=[
