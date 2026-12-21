@@ -13,3 +13,159 @@
 .chat-layout{height:calc(100vh - 92px);max-width:1050px;margin:auto;display:flex;flex-direction:column;padding:25px 38px 14px}.chat-intro{text-align:center;padding:5px 0 16px}.hero-icon{width:46px;height:46px;border-radius:15px;background:#eef2ff;color:#5b55df;display:grid;place-items:center;margin:0 auto 12px}.chat-intro p{font-size:13px;color:#8992a5;margin:0}.suggestions{display:flex;justify-content:center;gap:8px;margin-top:15px;flex-wrap:wrap}.suggestions button{background:white;border:1px solid #e6e9f1;border-radius:20px;padding:8px 12px;font-size:11px;color:#667085}.suggestions button:hover{border-color:#a5b4fc;color:#4f46e5}.messages{flex:1;overflow:auto;padding:12px 5px;display:flex;flex-direction:column;gap:18px}.message{display:flex;gap:11px;max-width:90%}.message.user{align-self:flex-end;flex-direction:row-reverse}.message-avatar{flex-shrink:0;background:#eef2ff;color:#5145cd}.message.user .message-avatar{background:#dbeafe;color:#1d4ed8}.bubble{background:white;border:1px solid #e9ebf2;border-radius:4px 13px 13px 13px;padding:13px 15px;box-shadow:0 2px 8px #10182808;font-size:13px;line-height:1.6}.message.user .bubble{background:#eef2ff;border-color:#e0e7ff;border-radius:13px 4px 13px 13px}.bubble>b{font-size:11px;color:#667085}.bubble p{white-space:pre-wrap;margin:5px 0 0}.sources{border-top:1px solid #edf0f5;margin-top:12px;padding-top:10px}.sources>strong{font-size:11px;color:#4f46e5}.source{background:#f8f9fc;border:1px solid #edf0f5;border-radius:8px;padding:9px;margin-top:7px}.source span{font-weight:600;font-size:11px}.source small{float:right;color:#8992a5}.source p{font-size:11px;color:#667085;margin-top:5px}.composer{background:white;border:1px solid #dfe3ed;border-radius:13px;padding:8px;display:flex;align-items:center;gap:8px;box-shadow:0 5px 20px #10182808}.composer textarea{border:0;outline:0;resize:none;flex:1;padding:9px 10px;max-height:120px;font-size:13px}.send{width:38px;height:38px;border:0;border-radius:9px;background:#4f46e5;color:white;display:grid;place-items:center}.send:disabled{opacity:.4}.disclaimer{text-align:center;font-size:10px;color:#a0a7b5;margin:8px 0}.error{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:8px;padding:10px;font-size:12px;margin-top:12px}.global-error{margin:14px 38px 0;display:flex;justify-content:space-between}.global-error button{border:0;background:transparent;color:inherit}
 .auth-wrap{min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 20% 20%,#e0e7ff,transparent 35%),#f7f8fc}.auth-card{width:min(420px,100%);background:white;border:1px solid #e8ebf2;border-radius:18px;padding:32px;box-shadow:0 20px 60px #18244b12}.auth-card h2{font:700 23px Manrope;margin:32px 0 5px}.stack{display:flex;flex-direction:column;gap:12px;margin-top:22px}.stack input{border:1px solid #dfe3ed;border-radius:9px;padding:12px;outline:none}.stack input:focus{border-color:#818cf8;box-shadow:0 0 0 3px #eef2ff}.stack .primary{justify-content:center}.link-btn{border:0;background:transparent;color:#4f46e5;font-size:12px;margin-top:16px;width:100%}
 @media(max-width:700px){.sidebar{width:68px;padding:18px 8px}.sidebar .brand>div:last-child,.org span,.nav:not(.active),.nav{font-size:0}.sidebar .brand{padding:0}.sidebar .brand-icon{width:42px}.org{justify-content:center;padding:10px 0}.nav{justify-content:center;padding:13px 0}.nav svg{min-width:18px}.count,.sidebar-bottom .secure,.user-meta{display:none}.user-row{justify-content:center}.user-row .icon-btn{display:none}.topbar{padding:15px 18px}.content,.chat-layout{padding-left:16px;padding-right:16px}.section-head{align-items:flex-start;gap:12px;flex-direction:column}.chat-layout{height:calc(100vh - 80px)}.suggestions{gap:5px}.message{max-width:100%}}
+
+/* NexusAI Conversation History */
+
+.new-chat-btn {
+  margin-top: 12px;
+}
+
+.history-section {
+  margin-top: 24px;
+  padding: 0 10px;
+  overflow-y: auto;
+  max-height: 45vh;
+}
+
+.history-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.history-heading {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #8b91a5;
+  margin: 0;
+}
+
+.history-refresh {
+  border: none;
+  background: transparent;
+  color: #8b91a5;
+  cursor: pointer;
+  display: flex;
+  padding: 4px;
+  border-radius: 5px;
+}
+
+.history-refresh:hover {
+  background: rgba(120, 120, 160, 0.13);
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px;
+  margin-bottom: 5px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.history-item span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.history-item:hover,
+.history-item.active {
+  background: rgba(120, 120, 160, 0.13);
+}
+
+.history-empty {
+  font-size: 12px;
+  color: #8b91a5;
+  padding: 5px 0;
+}
+
+.chat-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #8b91a5;
+  font-size: 13px;
+  padding: 20px;
+}
+
+.spin {
+  animation: nexus-spin 1s linear infinite;
+}
+
+@keyframes nexus-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  border-radius: 8px;
+  padding: 3px 6px;
+}
+
+.history-open-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.history-open-btn span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.history-delete-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9ca3af;
+  cursor: pointer;
+  opacity: 0;
+  transition: 0.2s ease;
+}
+
+.history-item:hover .history-delete-btn,
+.history-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.history-delete-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.history-delete-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
