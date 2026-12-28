@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 # Database initialization runs in a daemon thread so a slow or
 # unavailable PostgreSQL host cannot prevent Uvicorn from binding its port.
-db_initialization = {"status": "pending"}
+db_initialization = {"status": "pending", "error_type": None}
 
 
 def initialize_database_schema():
@@ -59,8 +59,9 @@ def initialize_database_schema():
         Base.metadata.create_all(bind=engine)
         db_initialization["status"] = "ready"
         logger.info("Database schema initialization completed.")
-    except Exception:
+    except Exception as exc:
         db_initialization["status"] = "failed"
+        db_initialization["error_type"] = type(exc).__name__
         logger.exception(
             "Database schema initialization failed. "
             "Check the Render DATABASE_URL and PostgreSQL availability."
@@ -84,13 +85,22 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+configured_origins = [
+    origin.strip().rstrip("/")
+    for origin in settings.frontend_origin.split(",")
+    if origin.strip()
+]
+
+# Always allow the deployed production frontend, even if the optional
+# FRONTEND_ORIGIN setting is accidentally left with a local/old value.
+allowed_origins = list(dict.fromkeys([
+    *configured_origins,
+    "https://nexus-ai-beige-one.vercel.app"
+]))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        origin.strip().rstrip("/")
-        for origin in settings.frontend_origin.split(",")
-        if origin.strip()
-    ],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -108,13 +118,13 @@ def health():
 @app.get("/health/ready")
 def readiness(db: Session = Depends(get_db)):
     if db_initialization["status"] != "ready":
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": db_initialization["status"],
-                "database": "not ready"
-            }
-        )
+        detail = {
+            "status": db_initialization["status"],
+            "database": "not ready"
+        }
+        if db_initialization["error_type"]:
+            detail["error_type"] = db_initialization["error_type"]
+        raise HTTPException(status_code=503, detail=detail)
 
     try:
         db.execute(select(1))
