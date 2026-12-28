@@ -1,10 +1,34 @@
-
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.core.config import settings
 
+
+def normalize_database_url(url: str) -> str:
+    """
+    Render may provide postgres:// or postgresql://.
+    This project installs psycopg 3, so explicitly select its SQLAlchemy driver.
+    """
+    if url.startswith("postgres://"):
+        return url.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    if url.startswith("postgresql://"):
+        return url.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    return url
+
+
+database_url = normalize_database_url(settings.database_url)
+
 engine = create_engine(
-    settings.database_url,
+    database_url,
     pool_pre_ping=True,
     pool_recycle=300,
     pool_size=5,
@@ -25,6 +49,7 @@ SessionLocal = sessionmaker(
     autocommit=False,
     expire_on_commit=False,
 )
+
 
 class Base(DeclarativeBase):
     pass
