@@ -5,6 +5,7 @@ import logging
 
 from pathlib import Path
 from contextlib import asynccontextmanager
+from threading import Thread
 
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
@@ -47,21 +48,33 @@ from app.services.vector_store import delete_document
 logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Do not make database availability a prerequisite for binding the
-    # HTTP port. Render health checks can then run and report readiness
-    # separately from database connectivity.
-    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+# Database initialization runs in a daemon thread so a slow or
+# unavailable PostgreSQL host cannot prevent Uvicorn from binding its port.
+db_initialization = {"status": "pending"}
+
+
+def initialize_database_schema():
+    db_initialization["status"] = "initializing"
     try:
         Base.metadata.create_all(bind=engine)
+        db_initialization["status"] = "ready"
         logger.info("Database schema initialization completed.")
     except Exception:
+        db_initialization["status"] = "failed"
         logger.exception(
             "Database schema initialization failed. "
-            "The API will start, but database-backed endpoints may fail "
-            "until DATABASE_URL is corrected."
+            "Check the Render DATABASE_URL and PostgreSQL availability."
         )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    Thread(
+        target=initialize_database_schema,
+        name="database-schema-initializer",
+        daemon=True
+    ).start()
     yield
 
 
@@ -94,6 +107,15 @@ def health():
 
 @app.get("/health/ready")
 def readiness(db: Session = Depends(get_db)):
+    if db_initialization["status"] != "ready":
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": db_initialization["status"],
+                "database": "not ready"
+            }
+        )
+
     try:
         db.execute(select(1))
         return {"status": "ready", "database": "ok"}
