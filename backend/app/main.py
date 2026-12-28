@@ -1,10 +1,10 @@
-
 import os
 import uuid
 import shutil
 import logging
 
 from pathlib import Path
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
@@ -46,19 +46,42 @@ from app.services.vector_store import delete_document
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="NexusAI API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Do not make database availability a prerequisite for binding the
+    # HTTP port. Render health checks can then run and report readiness
+    # separately from database connectivity.
+    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    try:
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database schema initialization completed.")
+    except Exception:
+        logger.exception(
+            "Database schema initialization failed. "
+            "The API will start, but database-backed endpoints may fail "
+            "until DATABASE_URL is corrected."
+        )
+    yield
+
+
+app = FastAPI(
+    title="NexusAI API",
+    version="1.0.0",
+    lifespan=lifespan
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_origin],
+    allow_origins=[
+        origin.strip().rstrip("/")
+        for origin in settings.frontend_origin.split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
 )
-
-Base.metadata.create_all(bind=engine)
-
-Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
 
 
 @app.get("/health")
@@ -67,6 +90,19 @@ def health():
         "status": "ok",
         "service": "NexusAI"
     }
+
+
+@app.get("/health/ready")
+def readiness(db: Session = Depends(get_db)):
+    try:
+        db.execute(select(1))
+        return {"status": "ready", "database": "ok"}
+    except SQLAlchemyError:
+        logger.exception("Readiness check failed: database unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable"
+        )
 
 
 # ---------------- AUTHENTICATION ----------------
@@ -332,8 +368,6 @@ def chat(
         )
 
         db.add(user_message)
-
-        # Commit before slow AI operations.
         db.commit()
 
     except HTTPException:
@@ -349,10 +383,8 @@ def chat(
             "Database temporarily unavailable. Please retry."
         )
 
-    # Capture required values before AI processing.
     organization_id = user.organization_id
 
-    # Retrieve relevant document chunks.
     try:
         contexts = retrieve(
             body.question,
@@ -367,7 +399,6 @@ def chat(
             "Document retrieval failed. Please try again."
         )
 
-    # Generate AI response.
     try:
         response = answer_question(
             body.question,
@@ -382,7 +413,6 @@ def chat(
             "AI service temporarily unavailable."
         )
 
-    # Save assistant response.
     assistant_message = Message(
         id=str(uuid.uuid4()),
         conversation_id=conversation_id,
@@ -398,10 +428,7 @@ def chat(
 
     except SQLAlchemyError:
         db.rollback()
-
-        logger.exception(
-            "Could not save assistant response"
-        )
+        logger.exception("Could not save assistant response")
 
         persistence_warning = (
             "The answer was generated but could not be "
@@ -477,7 +504,6 @@ def delete_chat_history(
         raise HTTPException(404, "Conversation not found")
 
     try:
-        # Delete messages before deleting their conversation.
         db.query(Message).filter(
             Message.conversation_id == conversation_id
         ).delete(synchronize_session=False)
