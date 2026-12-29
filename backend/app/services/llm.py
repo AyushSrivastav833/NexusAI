@@ -31,18 +31,14 @@ def get_gemini_client():
     if not settings.gemini_api_key:
         return None
 
-    # Use short, bounded retries here because the application also has
-    # model failover. The SDK's default 5 attempts can make chat feel frozen.
+    # Chat is interactive: fail over to the next model quickly rather than
+    # letting the SDK retry the same overloaded model for a long time.
     return genai.Client(
         api_key=settings.gemini_api_key,
         http_options=types.HttpOptions(
-            timeout=35000,
+            timeout=12000,
             retry_options=types.HttpRetryOptions(
-                attempts=2,
-                initial_delay=0.5,
-                exp_base=2,
-                max_delay=2.0,
-                jitter=0.5,
+                attempts=1,
                 http_status_codes=sorted(RETRYABLE_CODES)
             )
         )
@@ -135,7 +131,8 @@ ANSWER:"""
                 model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    max_output_tokens=1536
+                    temperature=0.2,
+                    max_output_tokens=1024
                 )
             )
 
