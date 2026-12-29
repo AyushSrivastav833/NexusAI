@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     qdrant_collection: str = "nexus_chunks_hybrid"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
-    gemini_fallback_models: str = "gemini-3.6-flash,gemini-3.5-flash-lite" 
+    gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.8-flash" 
     secret_key: str = "development-only-change-me"
     access_token_minutes: int = 1440
     upload_dir: str = "./uploads"
