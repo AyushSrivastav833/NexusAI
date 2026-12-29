@@ -1,4 +1,3 @@
-
 from functools import lru_cache
 
 from qdrant_client import QdrantClient, models
@@ -11,12 +10,16 @@ def client():
     return QdrantClient(
         url=settings.qdrant_url,
         api_key=settings.qdrant_api_key or None,
-        timeout=30
+        timeout=15
     )
 
 
+def collection_exists() -> bool:
+    return client().collection_exists(settings.qdrant_collection)
+
+
 def ensure_payload_indexes(q):
-    """Ensure required filtering indexes exist in Qdrant."""
+    """Create filter indexes when a collection is created/updated, never per query."""
     collection = settings.qdrant_collection
 
     for field in ["organization_id", "document_id"]:
@@ -50,7 +53,6 @@ def ensure_collection(vector_size: int):
                 f"Collection '{collection}' is missing its sparse vector. "
                 "Create a new hybrid collection."
             )
-
     else:
         q.create_collection(
             collection_name=collection,
@@ -82,12 +84,14 @@ def search_hybrid(
     dense_vector,
     sparse_vector,
     organization_id: str,
-    limit: int = 8
+    limit: int = 10
 ):
     q = client()
+    collection = settings.qdrant_collection
 
-    # Ensure the organization filter index exists before searching.
-    ensure_payload_indexes(q)
+    # A user may ask questions before uploading the first document.
+    if not q.collection_exists(collection):
+        return []
 
     query_filter = models.Filter(
         must=[
@@ -99,19 +103,19 @@ def search_hybrid(
     )
 
     results = q.query_points(
-        collection_name=settings.qdrant_collection,
+        collection_name=collection,
         prefetch=[
             models.Prefetch(
                 query=dense_vector,
                 using="dense",
                 filter=query_filter,
-                limit=limit * 2
+                limit=limit * 3
             ),
             models.Prefetch(
                 query=sparse_vector,
                 using="sparse",
                 filter=query_filter,
-                limit=limit * 2
+                limit=limit * 3
             )
         ],
         query=models.FusionQuery(
@@ -125,6 +129,9 @@ def search_hybrid(
 
 
 def delete_document(document_id: str, organization_id: str):
+    if not collection_exists():
+        return
+
     client().delete(
         collection_name=settings.qdrant_collection,
         points_selector=models.Filter(
