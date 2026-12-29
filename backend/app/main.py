@@ -2,6 +2,8 @@ import os
 import uuid
 import shutil
 import logging
+import asyncio
+import time
 
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -40,7 +42,7 @@ from app.schemas import (
     ChatRequest
 )
 
-from app.services.rag import ingest, retrieve
+from app.services.rag import ingest, retrieve, warm_embedding_models
 from app.services.llm import answer_question
 from app.services.vector_store import delete_document
 
@@ -74,6 +76,11 @@ async def lifespan(app: FastAPI):
     Thread(
         target=initialize_database_schema,
         name="database-schema-initializer",
+        daemon=True
+    ).start()
+    Thread(
+        target=warm_embedding_models,
+        name="retrieval-model-warmup",
         daemon=True
     ).start()
     yield
@@ -307,15 +314,36 @@ def upload_document(
         db.commit()
 
     except Exception as exc:
-        logger.exception("Document processing failed")
+        logger.exception("Document processing failed for %s", doc_id)
+        db.rollback()
 
-        doc.status = "failed"
-        db.commit()
+        # A user may have removed a document while a long ingestion was
+        # running. Re-read it in a clean transaction before updating status.
+        persisted_doc = db.get(Document, doc_id)
+        if persisted_doc is not None:
+            persisted_doc.status = "failed"
+            try:
+                db.commit()
+            except SQLAlchemyError:
+                db.rollback()
+                logger.exception("Could not mark document %s as failed", doc_id)
+
+        # Remove any partial vectors so failed uploads cannot pollute search.
+        try:
+            delete_document(doc_id, user.organization_id)
+        except Exception:
+            logger.exception("Could not clean up partial vectors for %s", doc_id)
+
+        if persisted_doc is None:
+            raise HTTPException(
+                409,
+                "This upload was removed before processing finished."
+            ) from exc
 
         raise HTTPException(
             422,
-            f"Document processing failed: {str(exc)}"
-        )
+            "Document processing failed. Check that the file contains extractable text."
+        ) from exc
 
     return {
         "id": doc.id,
@@ -357,11 +385,13 @@ def remove_document(
 # ---------------- AI CHAT ----------------
 
 @app.post("/api/v1/chat")
-def chat(
+async def chat(
     body: ChatRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
+    started_at = time.perf_counter()
+
     try:
         if body.conversation_id:
             conv = db.scalar(
@@ -373,23 +403,17 @@ def chat(
             )
 
             if not conv:
-                raise HTTPException(
-                    404,
-                    "Conversation not found"
-                )
+                raise HTTPException(404, "Conversation not found")
 
             conversation_id = conv.id
-
         else:
             conversation_id = str(uuid.uuid4())
-
             conv = Conversation(
                 id=conversation_id,
                 user_id=user.id,
                 organization_id=user.organization_id,
                 title=body.question[:80]
             )
-
             db.add(conv)
 
         user_message = Message(
@@ -398,52 +422,51 @@ def chat(
             role="user",
             content=body.question
         )
-
         db.add(user_message)
         db.commit()
 
     except HTTPException:
         db.rollback()
         raise
-
     except SQLAlchemyError:
         db.rollback()
         logger.exception("Failed to save user chat message")
-
         raise HTTPException(
             503,
             "Database temporarily unavailable. Please retry."
         )
 
     organization_id = user.organization_id
+    retrieval_started = time.perf_counter()
 
     try:
-        contexts = retrieve(
+        # Embeddings and Qdrant are synchronous libraries. Keep them off
+        # the ASGI event loop so one slow search cannot stall other users.
+        contexts = await asyncio.to_thread(
+            retrieve,
             body.question,
             organization_id
         )
-
     except Exception:
         logger.exception("Document retrieval failed")
-
         raise HTTPException(
-            500,
-            "Document retrieval failed. Please try again."
+            503,
+            "Document search is temporarily unavailable. Please try again."
         )
 
+    retrieval_seconds = time.perf_counter() - retrieval_started
+
+    generation_started = time.perf_counter()
     try:
-        response = answer_question(
-            body.question,
-            contexts
-        )
-
+        response = await answer_question(body.question, contexts)
     except Exception:
         logger.exception("AI response generation failed")
-
         raise HTTPException(
             502,
-            "AI service temporarily unavailable."
+            "The AI service could not generate an answer. Please retry."
         )
+
+    generation_seconds = time.perf_counter() - generation_started
 
     assistant_message = Message(
         id=str(uuid.uuid4()),
@@ -453,19 +476,24 @@ def chat(
     )
 
     persistence_warning = None
-
     try:
         db.add(assistant_message)
         db.commit()
-
     except SQLAlchemyError:
         db.rollback()
         logger.exception("Could not save assistant response")
-
         persistence_warning = (
-            "The answer was generated but could not be "
-            "saved to conversation history."
+            "The answer was generated but could not be saved "
+            "to conversation history."
         )
+
+    logger.info(
+        "Chat completed: retrieval=%.2fs generation=%.2fs total=%.2fs sources=%s",
+        retrieval_seconds,
+        generation_seconds,
+        time.perf_counter() - started_at,
+        len(contexts)
+    )
 
     return {
         "conversation_id": conversation_id,
@@ -483,6 +511,8 @@ def chat_history(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
+    # Sidebar only needs conversation metadata. Loading every message for
+    # every conversation here made login and post-chat refreshes grow over time.
     convs = db.scalars(
         select(Conversation)
         .where(
@@ -490,30 +520,54 @@ def chat_history(
             Conversation.organization_id == user.organization_id
         )
         .order_by(Conversation.created_at.desc())
+        .limit(50)
     ).all()
 
-    result = []
+    return [
+        {
+            "id": conversation.id,
+            "title": conversation.title,
+            "created_at": conversation.created_at
+        }
+        for conversation in convs
+    ]
 
-    for c in convs:
-        msgs = db.scalars(
-            select(Message)
-            .where(Message.conversation_id == c.id)
-            .order_by(Message.created_at)
-        ).all()
 
-        result.append({
-            "id": c.id,
-            "title": c.title,
-            "messages": [
-                {
-                    "role": m.role,
-                    "content": m.content
-                }
-                for m in msgs
-            ]
-        })
+@app.get("/api/v1/chat/history/{conversation_id}")
+def get_conversation(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+            Conversation.organization_id == user.organization_id
+        )
+    )
 
-    return result
+    if not conversation:
+        raise HTTPException(404, "Conversation not found")
+
+    messages = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at)
+    ).all()
+
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "messages": [
+            {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content
+            }
+            for message in messages
+        ]
+    }
 
 
 # ---------------- DELETE CHAT HISTORY ----------------
