@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from functools import lru_cache
 
@@ -9,22 +8,74 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 2
-RETRYABLE_CODES = {429, 500, 502, 503, 504}
+# These stable Flash models are used only when the configured primary model
+# is temporarily unavailable. Keep this list on free-tier eligible models.
+DEFAULT_FALLBACK_MODELS = (
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
+
+RETRYABLE_CODES = {408, 429, 500, 502, 503, 504, 529}
+
+
+class AIProviderError(RuntimeError):
+    """A safe, user-facing AI provider failure."""
+
+    def __init__(self, message: str, status_code: int = 503):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @lru_cache
 def get_gemini_client():
     if not settings.gemini_api_key:
         return None
-    return genai.Client(api_key=settings.gemini_api_key)
+
+    # Use short, bounded retries here because the application also has
+    # model failover. The SDK's default 5 attempts can make chat feel frozen.
+    return genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(
+            timeout=35000,
+            retry_options=types.HttpRetryOptions(
+                attempts=2,
+                initial_delay=0.5,
+                exp_base=2,
+                max_delay=2.0,
+                jitter=0.5,
+                http_status_codes=sorted(RETRYABLE_CODES)
+            )
+        )
+    )
+
+
+def get_candidate_models() -> list[str]:
+    primary = (settings.gemini_model or "").strip()
+    configured_fallbacks = getattr(
+        settings,
+        "gemini_fallback_models",
+        ",".join(DEFAULT_FALLBACK_MODELS)
+    )
+
+    fallbacks = [
+        item.strip()
+        for item in str(configured_fallbacks).split(",")
+        if item.strip()
+    ]
+
+    return list(dict.fromkeys(
+        model for model in [primary, *fallbacks] if model
+    ))
 
 
 async def answer_question(question: str, contexts: list[dict]) -> str:
     client = get_gemini_client()
 
     if client is None:
-        raise RuntimeError("Gemini API key is not configured on the backend.")
+        raise AIProviderError(
+            "The AI service is not configured. Please contact the workspace administrator.",
+            status_code=503
+        )
 
     if not contexts:
         return (
@@ -74,28 +125,58 @@ DOCUMENT EXCERPTS:
 
 ANSWER:"""
 
-    for attempt in range(MAX_ATTEMPTS):
+    last_error = None
+
+    for model in get_candidate_models():
         try:
+            logger.info("Attempting Gemini generation with model=%s", model)
+
             response = await client.aio.models.generate_content(
-                model=settings.gemini_model,
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    temperature=0.2,
                     max_output_tokens=1536
                 )
             )
+
             answer = (response.text or "").strip()
             if answer:
+                logger.info("Gemini answer generated successfully with model=%s", model)
                 return answer
-            raise RuntimeError("Gemini returned an empty answer.")
+
+            logger.warning("Gemini model %s returned an empty response.", model)
+            last_error = RuntimeError("The model returned an empty response.")
 
         except errors.APIError as exc:
             code = getattr(exc, "code", None)
-            logger.warning("Gemini API error (code=%s): %s", code, exc)
-            if code not in RETRYABLE_CODES or attempt == MAX_ATTEMPTS - 1:
-                raise RuntimeError(
-                    f"AI generation failed (provider status {code or 'unknown'})."
-                ) from exc
-            await asyncio.sleep(0.8)
+            last_error = exc
+            logger.warning(
+                "Gemini model %s failed (provider status %s): %s",
+                model,
+                code,
+                exc
+            )
 
-    raise RuntimeError("AI generation failed. Please try again.")
+            # A bad API key or a malformed request will not be fixed by
+            # trying another model. 404 can mean this project cannot access
+            # that model, so continue to the next configured candidate.
+            if code not in RETRYABLE_CODES and code != 404:
+                if code in (401, 403):
+                    raise AIProviderError(
+                        "The AI provider rejected the configured API credentials. Please contact the workspace administrator.",
+                        status_code=503
+                    ) from exc
+
+                raise AIProviderError(
+                    "The AI provider rejected this request. Please try again later.",
+                    status_code=502
+                ) from exc
+
+    logger.error(
+        "All configured Gemini models failed. Tried: %s",
+        ", ".join(get_candidate_models())
+    )
+    raise AIProviderError(
+        "The AI service is temporarily busy. NexusAI tried its available backup models, but none responded. Your question is saved; please retry shortly.",
+        status_code=503
+    ) from last_error
