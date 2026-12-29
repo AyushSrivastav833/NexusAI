@@ -22,6 +22,61 @@ const initialForm = {
   organization_name: ''
 }
 
+function renderInlineMarkdown(text) {
+  const tokens = text.split(/(\\*\\*[^*]+\\*\\*|`[^`]+`)/g)
+
+  return tokens.map((token, index) => {
+    if (token.startsWith('**') && token.endsWith('**')) {
+      return <strong key={index}>{token.slice(2, -2)}</strong>
+    }
+
+    if (token.startsWith('`') && token.endsWith('`')) {
+      return <code key={index}>{token.slice(1, -1)}</code>
+    }
+
+    return token
+  })
+}
+
+function MessageBody({ content }) {
+  return (
+    <div className="message-content">
+      {String(content || '').split(/\\r?\\n/).map((line, index) => {
+        const trimmed = line.trim()
+
+        if (!trimmed) {
+          return <div className="message-paragraph-gap" key={index} />
+        }
+
+        if (/^#{1,3}\\s/.test(trimmed)) {
+          const heading = trimmed.replace(/^#{1,3}\\s*/, '')
+          return <h4 key={index}>{renderInlineMarkdown(heading)}</h4>
+        }
+
+        if (/^[-*]\\s+/.test(trimmed)) {
+          return (
+            <div className="message-list-item" key={index}>
+              <span aria-hidden="true">•</span>
+              <div>{renderInlineMarkdown(trimmed.replace(/^[-*]\\s+/, ''))}</div>
+            </div>
+          )
+        }
+
+        const ordered = trimmed.match(/^(\\d+)\\.\\s+(.*)$/)
+        if (ordered) {
+          return (
+            <div className="message-list-item" key={index}>
+              <span>{ordered[1]}.</span>
+              <div>{renderInlineMarkdown(ordered[2])}</div>
+            </div>
+          )
+        }
+
+        return <p key={index}>{renderInlineMarkdown(trimmed)}</p>
+      })}
+    </div>
+  )
+}
 export default function App() {
   const [user, setUser] = useState(() =>
     JSON.parse(localStorage.getItem('nexus_user') || 'null')
@@ -803,7 +858,7 @@ export default function App() {
                         : 'You'}
                     </b>
 
-                    <p>{m.content}</p>
+                    <MessageBody content={m.content} />
 
                     {m.sources?.length > 0 && (
 
