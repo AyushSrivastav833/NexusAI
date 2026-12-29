@@ -9,7 +9,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from threading import Thread
 
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -25,7 +25,7 @@ from app.core.security import (
     get_current_user
 )
 
-from app.db.database import Base, engine, get_db
+from app.db.database import Base, engine, get_db, SessionLocal
 from app.db.models import (
     User,
     Organization,
@@ -227,6 +227,72 @@ def login_for_swagger(
     }
 
 
+def process_document_background(
+    document_id: str,
+    path: str,
+    filename: str,
+    organization_id: str
+):
+    """Extract, embed and index a document outside the upload request."""
+    task_db = SessionLocal()
+
+    try:
+        document = task_db.get(Document, document_id)
+        if document is None:
+            logger.info("Document %s was removed before indexing began.", document_id)
+            return
+
+        logger.info("Background indexing started for document %s", document_id)
+        chunk_count = ingest(
+            path,
+            filename,
+            document_id,
+            organization_id
+        )
+
+        document = task_db.get(Document, document_id)
+        if document is None:
+            # The document may have been deleted while indexing ran.
+            delete_document(document_id, organization_id)
+            return
+
+        document.status = "ready"
+        document.chunk_count = chunk_count
+        task_db.commit()
+        logger.info(
+            "Document %s indexed successfully: %s chunks",
+            document_id,
+            chunk_count
+        )
+
+    except Exception:
+        task_db.rollback()
+        logger.exception("Background indexing failed for document %s", document_id)
+
+        document = task_db.get(Document, document_id)
+        if document is not None:
+            document.status = "failed"
+            try:
+                task_db.commit()
+            except SQLAlchemyError:
+                task_db.rollback()
+                logger.exception(
+                    "Could not save failed status for document %s",
+                    document_id
+                )
+
+        try:
+            delete_document(document_id, organization_id)
+        except Exception:
+            logger.exception(
+                "Could not remove partial vectors for document %s",
+                document_id
+            )
+
+    finally:
+        task_db.close()
+
+
 # ---------------- DOCUMENTS ----------------
 
 @app.get("/api/v1/documents")
@@ -254,8 +320,9 @@ def list_documents(
     ]
 
 
-@app.post("/api/v1/documents/upload")
+@app.post("/api/v1/documents/upload", status_code=202)
 def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
@@ -301,55 +368,21 @@ def upload_document(
     db.add(doc)
     db.commit()
 
-    try:
-        count = ingest(
-            str(path),
-            filename,
-            doc_id,
-            user.organization_id
-        )
+    background_tasks.add_task(
+        process_document_background,
+        doc_id,
+        str(path),
+        filename,
+        user.organization_id
+    )
 
-        doc.status = "ready"
-        doc.chunk_count = count
-        db.commit()
-
-    except Exception as exc:
-        logger.exception("Document processing failed for %s", doc_id)
-        db.rollback()
-
-        # A user may have removed a document while a long ingestion was
-        # running. Re-read it in a clean transaction before updating status.
-        persisted_doc = db.get(Document, doc_id)
-        if persisted_doc is not None:
-            persisted_doc.status = "failed"
-            try:
-                db.commit()
-            except SQLAlchemyError:
-                db.rollback()
-                logger.exception("Could not mark document %s as failed", doc_id)
-
-        # Remove any partial vectors so failed uploads cannot pollute search.
-        try:
-            delete_document(doc_id, user.organization_id)
-        except Exception:
-            logger.exception("Could not clean up partial vectors for %s", doc_id)
-
-        if persisted_doc is None:
-            raise HTTPException(
-                409,
-                "This upload was removed before processing finished."
-            ) from exc
-
-        raise HTTPException(
-            422,
-            "Document processing failed. Check that the file contains extractable text."
-        ) from exc
+    logger.info("Document %s accepted for background indexing", doc_id)
 
     return {
-        "id": doc.id,
-        "filename": doc.filename,
-        "status": doc.status,
-        "chunk_count": doc.chunk_count
+        "id": doc_id,
+        "filename": filename,
+        "status": "processing",
+        "chunk_count": 0
     }
 
 
