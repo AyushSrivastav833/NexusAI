@@ -370,10 +370,30 @@ export default function App() {
       }
     } catch (e) {
       console.error('Chat request failed:', e)
+      const detail = e.response?.data?.detail
       const message =
-        e.response?.data?.detail ||
+        (typeof detail === 'string' ? detail : detail?.message) ||
         e.response?.data?.message ||
         'NexusAI could not complete this request. Please try again.'
+
+      if (detail && typeof detail === 'object' && detail.conversation_id) {
+        setConversationId(detail.conversation_id)
+        setConversations(previous => {
+          const existing = previous.find(
+            conversation => conversation.id === detail.conversation_id
+          )
+          const item = {
+            id: detail.conversation_id,
+            title: existing?.title || q.slice(0, 80)
+          }
+          return [
+            item,
+            ...previous.filter(
+              conversation => conversation.id !== detail.conversation_id
+            )
+          ].slice(0, 50)
+        })
+      }
 
       setMessages(previous =>
         previous.map(item =>
@@ -387,7 +407,9 @@ export default function App() {
             : item
         )
       )
-      setError(message)
+      // Keep the error in the assistant bubble only; the composer retains
+      // the question so the user can retry after a temporary provider error.
+      setError('')
       setQuestion(q)
     } finally {
       setBusy(false)
@@ -840,7 +862,7 @@ export default function App() {
               {messages.map((m, i) => (
 
                 <div
-                  className={`message ${m.role}`}
+                  className={`message ${m.role} ${m.failed ? 'failed' : ''}`}
                   key={m.id || i}
                 >
 
