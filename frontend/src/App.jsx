@@ -9,7 +9,6 @@ import {
   Send,
   Trash2,
   ShieldCheck,
-  Building2,
   Plus,
   RefreshCw
 } from 'lucide-react'
@@ -599,13 +598,6 @@ export default function App() {
           </div>
         </div>
 
-        <div className="org">
-          <Building2 size={16} />
-          <span>
-            {user.organization_id?.slice(0, 8)} workspace
-          </span>
-        </div>
-
         <button
           className={tab === 'chat' ? 'nav active' : 'nav'}
           onClick={() => setTab('chat')}
@@ -718,6 +710,11 @@ export default function App() {
 
         <div className="sidebar-bottom">
 
+          <div className="sidebar-credit">
+            <span className="credit-sparkle" aria-hidden="true">✦</span>
+            <span>Made by <strong>Ayush Srivastav</strong></span>
+          </div>
+
           <div className="secure">
             <ShieldCheck size={16} />
             Organization-scoped search
@@ -763,6 +760,11 @@ export default function App() {
                 ? 'Knowledge Assistant'
                 : 'Knowledge Base'}
             </h2>
+            <p className="topbar-subtitle">
+              {tab === 'chat'
+                ? 'Ask questions and get answers grounded in your documents.'
+                : 'Manage the files that power your knowledge assistant.'}
+            </p>
           </div>
 
           <div className="status">
