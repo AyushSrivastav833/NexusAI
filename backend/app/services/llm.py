@@ -13,8 +13,8 @@ logger = logging.getLogger(__name__)
 # These stable Flash models are used only when the configured primary model
 # is temporarily unavailable. Keep this list on free-tier eligible models.
 DEFAULT_FALLBACK_MODELS = (
-    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 )
 
 RETRYABLE_CODES = {408, 429, 500, 502, 503, 504, 529}
