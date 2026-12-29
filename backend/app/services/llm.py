@@ -1,4 +1,6 @@
 import logging
+import time
+from threading import Lock
 from functools import lru_cache
 
 from google import genai
@@ -16,6 +18,32 @@ DEFAULT_FALLBACK_MODELS = (
 )
 
 RETRYABLE_CODES = {408, 429, 500, 502, 503, 504, 529}
+
+# Avoid repeatedly waiting on a model that has just reported overload.
+# This is process-local and expires automatically; healthy models are not delayed.
+MODEL_COOLDOWN_SECONDS = 45
+_model_cooldowns = {}
+_model_cooldown_lock = Lock()
+
+
+def model_is_cooling_down(model: str) -> bool:
+    now = time.monotonic()
+    with _model_cooldown_lock:
+        expires_at = _model_cooldowns.get(model, 0)
+        if expires_at <= now:
+            _model_cooldowns.pop(model, None)
+            return False
+        return True
+
+
+def mark_model_unavailable(model: str):
+    with _model_cooldown_lock:
+        _model_cooldowns[model] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+
+
+def mark_model_healthy(model: str):
+    with _model_cooldown_lock:
+        _model_cooldowns.pop(model, None)
 
 
 class AIProviderError(RuntimeError):
@@ -123,8 +151,17 @@ ANSWER:"""
 
     last_error = None
 
+    attempted_models = []
+
     for model in get_candidate_models():
+        if model_is_cooling_down(model):
+            logger.info("Skipping Gemini model %s during its overload cooldown", model)
+            continue
+
+        attempted_models.append(model)
+
         try:
+            model_started_at = time.perf_counter()
             logger.info("Attempting Gemini generation with model=%s", model)
 
             response = await client.aio.models.generate_content(
@@ -138,7 +175,12 @@ ANSWER:"""
 
             answer = (response.text or "").strip()
             if answer:
-                logger.info("Gemini answer generated successfully with model=%s", model)
+                mark_model_healthy(model)
+                logger.info(
+                    "Gemini answer generated successfully with model=%s in %.2fs",
+                    model,
+                    time.perf_counter() - model_started_at
+                )
                 return answer
 
             logger.warning("Gemini model %s returned an empty response.", model)
@@ -148,11 +190,15 @@ ANSWER:"""
             code = getattr(exc, "code", None)
             last_error = exc
             logger.warning(
-                "Gemini model %s failed (provider status %s): %s",
+                "Gemini model %s failed (provider status %s) after %.2fs: %s",
                 model,
                 code,
+                time.perf_counter() - model_started_at,
                 exc
             )
+
+            if code in RETRYABLE_CODES:
+                mark_model_unavailable(model)
 
             # A bad API key or a malformed request will not be fixed by
             # trying another model. 404 can mean this project cannot access
@@ -171,7 +217,7 @@ ANSWER:"""
 
     logger.error(
         "All configured Gemini models failed. Tried: %s",
-        ", ".join(get_candidate_models())
+        ", ".join(attempted_models) if attempted_models else "none (all in cooldown)"
     )
     raise AIProviderError(
         "The AI service is temporarily busy. NexusAI tried its available backup models, but none responded. Your question is saved; please retry shortly.",
