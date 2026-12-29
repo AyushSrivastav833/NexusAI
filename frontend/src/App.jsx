@@ -23,7 +23,7 @@ const initialForm = {
 }
 
 function renderInlineMarkdown(text) {
-  const tokens = text.split(/(\\*\\*[^*]+\\*\\*|`[^`]+`)/g)
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
 
   return tokens.map((token, index) => {
     if (token.startsWith('**') && token.endsWith('**')) {
@@ -41,28 +41,28 @@ function renderInlineMarkdown(text) {
 function MessageBody({ content }) {
   return (
     <div className="message-content">
-      {String(content || '').split(/\\r?\\n/).map((line, index) => {
+      {String(content || '').split(/\r?\n/).map((line, index) => {
         const trimmed = line.trim()
 
         if (!trimmed) {
           return <div className="message-paragraph-gap" key={index} />
         }
 
-        if (/^#{1,3}\\s/.test(trimmed)) {
-          const heading = trimmed.replace(/^#{1,3}\\s*/, '')
+        if (/^#{1,3}\s/.test(trimmed)) {
+          const heading = trimmed.replace(/^#{1,3}\s*/, '')
           return <h4 key={index}>{renderInlineMarkdown(heading)}</h4>
         }
 
-        if (/^[-*]\\s+/.test(trimmed)) {
+        if (/^[-*]\s+/.test(trimmed)) {
           return (
             <div className="message-list-item" key={index}>
               <span aria-hidden="true">•</span>
-              <div>{renderInlineMarkdown(trimmed.replace(/^[-*]\\s+/, ''))}</div>
+              <div>{renderInlineMarkdown(trimmed.replace(/^[-*]\s+/, ''))}</div>
             </div>
           )
         }
 
-        const ordered = trimmed.match(/^(\\d+)\\.\\s+(.*)$/)
+        const ordered = trimmed.match(/^(\d+)\.\s+(.*)$/)
         if (ordered) {
           return (
             <div className="message-list-item" key={index}>
