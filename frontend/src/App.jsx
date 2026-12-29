@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   UploadCloud,
   MessageSquare,
@@ -11,7 +11,6 @@ import {
   ShieldCheck,
   Building2,
   Plus,
-  Clock,
   RefreshCw
 } from 'lucide-react'
 import api from './api'
@@ -39,6 +38,8 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [deletingConversationId, setDeletingConversationId] = useState(null)
   const [error, setError] = useState('')
+  const [openingConversationId, setOpeningConversationId] = useState(null)
+  const messagesEndRef = useRef(null)
 
   // ---------------- AUTHENTICATION ----------------
 
@@ -136,12 +137,27 @@ export default function App() {
     setTab('chat')
   }
 
-  const openConversation = conversation => {
+  const openConversation = async conversation => {
+    if (busy || openingConversationId) return
+
+    setOpeningConversationId(conversation.id)
+    setMessages([])
     setConversationId(conversation.id)
-    setMessages(conversation.messages || [])
     setQuestion('')
     setError('')
     setTab('chat')
+
+    try {
+      const { data } = await api.get(`/chat/history/${conversation.id}`)
+      setMessages(data.messages || [])
+    } catch (e) {
+      setError(
+        e.response?.data?.detail ||
+        'Could not open this conversation. Please try again.'
+      )
+    } finally {
+      setOpeningConversationId(null)
+    }
   }
 
   // Delete an individual conversation and its messages.
@@ -191,6 +207,10 @@ export default function App() {
     }
   }, [user])
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages, busy])
+
   // ---------------- LOGIN / REGISTER ----------------
 
   const authenticate = async e => {
@@ -231,19 +251,23 @@ export default function App() {
     if (!question.trim() || busy) return
 
     const q = question.trim()
+    const pendingId = `pending-${Date.now()}`
 
     setQuestion('')
-    setMessages(m => [
-      ...m,
-      { role: 'user', content: q }
-    ])
-
-    setBusy(true)
     setError('')
+    setMessages(previous => [
+      ...previous,
+      { id: `user-${pendingId}`, role: 'user', content: q },
+      {
+        id: pendingId,
+        role: 'assistant',
+        content: 'Searching your documents and preparing a cited answer…',
+        pending: true
+      }
+    ])
+    setBusy(true)
 
     try {
-      console.log('Sending chat request:', q)
-
       const { data } = await api.post(
         '/chat',
         {
@@ -255,31 +279,61 @@ export default function App() {
         }
       )
 
-      console.log('Chat response:', data)
-
       setConversationId(data.conversation_id)
+      setMessages(previous =>
+        previous.map(message =>
+          message.id === pendingId
+            ? {
+                id: data.message_id,
+                role: 'assistant',
+                content: data.answer,
+                sources: data.sources || []
+              }
+            : message
+        )
+      )
 
-      setMessages(m => [
-        ...m,
-        {
-          role: 'assistant',
-          content: data.answer,
-          sources: data.sources || []
+      // Update sidebar metadata locally instead of reloading every chat.
+      setConversations(previous => {
+        const existing = previous.find(
+          conversation => conversation.id === data.conversation_id
+        )
+        const item = {
+          id: data.conversation_id,
+          title: existing?.title || q.slice(0, 80)
         }
-      ])
+        return [
+          item,
+          ...previous.filter(
+            conversation => conversation.id !== data.conversation_id
+          )
+        ].slice(0, 50)
+      })
 
-      // Refresh sidebar history after every successful chat.
-      await loadHistory()
-
+      if (data.persistence_warning) {
+        setError(data.persistence_warning)
+      }
     } catch (e) {
       console.error('Chat request failed:', e)
-
-      setError(
+      const message =
         e.response?.data?.detail ||
         e.response?.data?.message ||
-        e.message ||
-        'Could not get an answer'
+        'NexusAI could not complete this request. Please try again.'
+
+      setMessages(previous =>
+        previous.map(item =>
+          item.id === pendingId
+            ? {
+                ...item,
+                pending: false,
+                failed: true,
+                content: message
+              }
+            : item
+        )
       )
+      setError(message)
+      setQuestion(q)
     } finally {
       setBusy(false)
     }
@@ -440,6 +494,7 @@ export default function App() {
         <button
           className="nav new-chat-btn"
           onClick={newChat}
+          disabled={busy || openingConversationId !== null}
         >
           <Plus size={17} />
           New Chat
@@ -485,6 +540,7 @@ export default function App() {
               <button
                 className="history-open-btn"
                 onClick={() => openConversation(conversation)}
+                disabled={busy || openingConversationId !== null}
                 title={conversation.title}
               >
                 <MessageSquare size={15} />
@@ -501,6 +557,7 @@ export default function App() {
                 disabled={
                   deletingConversationId === conversation.id ||
                   busy ||
+                  openingConversationId !== null ||
                   deletingConversationId !== null
                 }
                 onClick={() =>
@@ -651,7 +708,8 @@ export default function App() {
                   <button
                     className="icon-btn danger"
                     onClick={() => remove(d.id)}
-                    title="Delete document"
+                    disabled={d.status === 'processing'}
+                    title={d.status === 'processing' ? 'Wait until processing finishes' : 'Delete document'}
                   >
                     <Trash2 size={17} />
                   </button>
@@ -679,6 +737,7 @@ export default function App() {
 
           <section className="chat-layout">
 
+            {!messages.length && (
             <div className="chat-intro">
 
               <div className="hero-icon">
@@ -716,6 +775,7 @@ export default function App() {
               )}
 
             </div>
+            )}
 
             {/* MESSAGES */}
 
@@ -725,7 +785,7 @@ export default function App() {
 
                 <div
                   className={`message ${m.role}`}
-                  key={i}
+                  key={m.id || i}
                 >
 
                   <div className="message-avatar">
@@ -758,14 +818,6 @@ export default function App() {
                               {s.filename} · page {s.page}
                             </span>
 
-                            {typeof s.score === 'number' && (
-                              <small>
-                                Similarity {
-                                  (s.score * 100).toFixed(1)
-                                }%
-                              </small>
-                            )}
-
                             <p>
                               {s.text.slice(0, 220)}…
                             </p>
@@ -784,28 +836,13 @@ export default function App() {
 
               ))}
 
-              {busy && (
-                <div className="message assistant">
-
-                  <div className="message-avatar">
-                    <Sparkles size={16} />
-                  </div>
-
-                  <div className="bubble">
-                    <b>NexusAI</b>
-                    <p>Thinking…</p>
-                  </div>
-
+              {openingConversationId && (
+                <div className="chat-loading-note">
+                  <span className="loader-dot" />
+                  Loading conversation…
                 </div>
               )}
-
-              {!messages.length && !busy && (
-                <div className="chat-empty">
-                  <Clock size={22} />
-                  <p>Start a new conversation with NexusAI.</p>
-                </div>
-              )}
-
+              <div ref={messagesEndRef} />
             </div>
 
             {/* MESSAGE COMPOSER */}
@@ -815,8 +852,9 @@ export default function App() {
               <textarea
                 value={question}
                 onChange={e => setQuestion(e.target.value)}
-                placeholder="Ask a question about your company's documents…"
+                placeholder="Ask a question about your company's documents… (Enter to send, Shift + Enter for a new line)"
                 rows="1"
+                disabled={busy}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
