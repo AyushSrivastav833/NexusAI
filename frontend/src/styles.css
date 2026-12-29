@@ -208,3 +208,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Structured assistant answers */
+.message-content { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.message-content p { margin: 0; white-space: pre-wrap; }
+.message-content h4 { margin: 8px 0 1px; color: #28344b; font-size: 13px; font-weight: 750; line-height: 1.4; }
+.message-paragraph-gap { height: 3px; }
+.message-list-item { display: flex; align-items: flex-start; gap: 9px; padding-left: 2px; }
+.message-list-item > span { flex: 0 0 16px; color: #6265d9; font-weight: 750; }
+.message-list-item > div { flex: 1; min-width: 0; }
+.message-content strong { color: #263249; font-weight: 750; }
+.message-content code { padding: 2px 5px; border: 1px solid #e9eaf4; border-radius: 5px; color: #4d4fc3; background: #f5f5ff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
