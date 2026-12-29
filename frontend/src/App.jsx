@@ -737,49 +737,50 @@ export default function App() {
 
           <section className="chat-layout">
 
-            {!messages.length && (
-            <div className="chat-intro">
-
-              <div className="hero-icon">
-                <Sparkles size={24} />
-              </div>
-
-              <h3>
-                {conversationId
-                  ? 'Continue your conversation'
-                  : 'Ask your company\'s knowledge'}
-              </h3>
-
-              <p>
-                Get answers grounded in your uploaded documents,
-                with source references.
-              </p>
-
-              {!messages.length && (
-                <div className="suggestions">
-
-                  {[
-                    'What is our leave policy?',
-                    'Summarize the uploaded documents',
-                    'What are the key security guidelines?'
-                  ].map(s => (
-                    <button
-                      key={s}
-                      onClick={() => setQuestion(s)}
-                    >
-                      {s} <span>↗</span>
-                    </button>
-                  ))}
-
-                </div>
-              )}
-
-            </div>
-            )}
-
             {/* MESSAGES */}
 
             <div className="messages">
+      {!messages.length && (
+      <div className="chat-intro">
+
+        <div className="hero-icon">
+          <Sparkles size={24} />
+        </div>
+
+        <h3>
+          {conversationId
+            ? 'Continue your conversation'
+            : 'Ask your company\'s knowledge'}
+        </h3>
+
+        <p>
+          Get answers grounded in your uploaded documents,
+          with source references.
+        </p>
+
+        {!messages.length && (
+          <div className="suggestions">
+
+            {[
+              'What is our leave policy?',
+              'Summarize the uploaded documents',
+              'What are the key security guidelines?'
+            ].map(s => (
+              <button
+                key={s}
+                onClick={() => setQuestion(s)}
+              >
+                {s} <span>↗</span>
+              </button>
+            ))}
+
+          </div>
+        )}
+
+      </div>
+      )}
+
+
 
               {messages.map((m, i) => (
 
