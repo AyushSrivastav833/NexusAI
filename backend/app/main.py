@@ -467,7 +467,10 @@ async def chat(
         )
         raise HTTPException(
             status_code=exc.status_code,
-            detail=str(exc)
+            detail={
+                "message": str(exc),
+                "conversation_id": conversation_id
+            }
         ) from exc
     except Exception:
         logger.exception("Unexpected AI response generation failure")
