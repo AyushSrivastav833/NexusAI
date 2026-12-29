@@ -94,7 +94,11 @@ export default function App() {
   const [deletingConversationId, setDeletingConversationId] = useState(null)
   const [error, setError] = useState('')
   const [openingConversationId, setOpeningConversationId] = useState(null)
+  const [uploadProgress, setUploadProgress] = useState(null)
+  const [uploadNotice, setUploadNotice] = useState('')
   const messagesEndRef = useRef(null)
+
+  const hasProcessingDocuments = docs.some(document => document.status === 'processing')
 
   // ---------------- AUTHENTICATION ----------------
 
@@ -134,25 +138,52 @@ export default function App() {
 
   const upload = async e => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || uploadProgress) return
 
     const body = new FormData()
     body.append('file', file)
 
-    setBusy(true)
     setError('')
+    setUploadNotice('')
+    setUploadProgress({
+      filename: file.name,
+      stage: 'uploading',
+      percent: 0
+    })
 
     try {
-      const { data } = await api.post('/documents/upload', body)
-      console.log('Document uploaded:', data)
-      await loadDocs()
+      const { data } = await api.post('/documents/upload', body, {
+        timeout: 120000,
+        onUploadProgress: event => {
+          const percent = event.total
+            ? Math.min(100, Math.round((event.loaded / event.total) * 100))
+            : null
+
+          setUploadProgress({
+            filename: file.name,
+            stage: 'uploading',
+            percent
+          })
+        }
+      })
+
+      setDocs(previous => [
+        data,
+        ...previous.filter(document => document.id !== data.id)
+      ])
+      setUploadProgress({
+        id: data.id,
+        filename: file.name,
+        stage: 'indexing',
+        percent: 100
+      })
     } catch (e) {
       console.error('Upload failed:', e)
+      setUploadProgress(null)
       setError(
-        e.response?.data?.detail || 'Upload failed'
+        e.response?.data?.detail || 'The file could not be uploaded. Please try again.'
       )
     } finally {
-      setBusy(false)
       e.target.value = ''
     }
   }
@@ -261,6 +292,32 @@ export default function App() {
       loadHistory()
     }
   }, [user])
+
+  // Refresh only while an upload is being indexed.
+  useEffect(() => {
+    if (!user || !hasProcessingDocuments) return
+
+    const pollId = window.setInterval(() => {
+      loadDocs()
+    }, 2500)
+
+    return () => window.clearInterval(pollId)
+  }, [user, hasProcessingDocuments])
+
+  // Show a clear completion message when background indexing finishes.
+  useEffect(() => {
+    if (!uploadProgress?.id) return
+
+    const completed = docs.find(document => document.id === uploadProgress.id)
+    if (!completed || completed.status === 'processing') return
+
+    setUploadProgress(null)
+    setUploadNotice(
+      completed.status === 'ready'
+        ? `${completed.filename} is ready. You can now ask questions about it.`
+        : `${completed.filename} could not be indexed. Check that it contains selectable text.`
+    )
+  }, [docs, uploadProgress])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -733,28 +790,75 @@ export default function App() {
               <div>
                 <h3>Your documents</h3>
                 <p className="muted">
-                  Upload internal knowledge to make it searchable.
+                  Add PDFs, Word files or text files. NexusAI makes their contents searchable for your workspace.
                 </p>
               </div>
 
-              <label className="primary upload-btn">
+              <label className={uploadProgress?.stage === 'uploading' ? 'primary upload-btn disabled' : 'primary upload-btn'}>
                 <UploadCloud size={17} />
-                Upload document
+                {uploadProgress?.stage === 'uploading' ? 'Uploading…' : 'Upload document'}
 
                 <input
                   hidden
                   type="file"
                   accept=".pdf,.docx,.txt"
+                  disabled={!!uploadProgress}
                   onChange={upload}
                 />
               </label>
 
             </div>
 
-            <div className="info-banner">
-              Supported: PDF, DOCX, TXT · Maximum 20 MB ·
-              Scanned PDFs require OCR before upload.
+            <div className="onboarding-card">
+              <div className="onboarding-title">
+                <span className="onboarding-icon"><Sparkles size={17} /></span>
+                <div>
+                  <strong>How to use NexusAI</strong>
+                  <p>Three simple steps to get answers from your files.</p>
+                </div>
+              </div>
+              <div className="onboarding-steps">
+                <div><span>1</span><strong>Upload a file</strong><small>Choose a PDF, DOCX or TXT file (up to 20 MB).</small></div>
+                <div><span>2</span><strong>Wait for “Ready”</strong><small>NexusAI extracts the text and builds its search index.</small></div>
+                <div><span>3</span><strong>Ask a question</strong><small>Open AI Assistant and ask for a summary or a specific detail.</small></div>
+              </div>
             </div>
+
+            <div className="info-banner">
+              Supported: PDF, DOCX and TXT · Maximum 20 MB · Scanned PDFs need OCR before upload.
+            </div>
+
+            {uploadProgress && (
+              <div className="upload-progress-card">
+                <div className="upload-progress-heading">
+                  <div className="file-icon"><Files size={18} /></div>
+                  <div>
+                    <strong>{uploadProgress.filename}</strong>
+                    <small>{uploadProgress.stage === 'uploading' ? 'Uploading your file…' : 'File received · Building its searchable index…'}</small>
+                  </div>
+                  <span>{uploadProgress.stage === 'uploading' && uploadProgress.percent !== null ? `${uploadProgress.percent}%` : 'Processing'}</span>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className={uploadProgress.stage === 'indexing' ? 'progress-fill indeterminate' : 'progress-fill'}
+                    style={{ width: uploadProgress.stage === 'indexing' ? '38%' : `${uploadProgress.percent || 0}%` }}
+                  />
+                </div>
+                <p>You can keep using NexusAI while indexing finishes. This document becomes searchable when its status changes to <strong>Ready</strong>.</p>
+              </div>
+            )}
+
+            {uploadNotice && (
+              <div className={uploadNotice.includes('ready') ? 'success-banner' : 'error upload-error'}>
+                {uploadNotice}
+                <button onClick={() => setUploadNotice('')} aria-label="Dismiss message">×</button>
+                {uploadNotice.includes('ready') && (
+                  <button className="text-action" onClick={() => { setTab('chat'); setQuestion('Summarize my uploaded document') }}>
+                    Ask about this file
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="doc-list">
 
@@ -768,7 +872,11 @@ export default function App() {
                   <div className="doc-info">
                     <b>{d.filename}</b>
                     <small>
-                      {d.chunk_count} chunks · {d.status}
+                      {d.status === 'ready'
+                        ? `${d.chunk_count} searchable sections · Ready for questions`
+                        : d.status === 'processing'
+                          ? 'Extracting text and building search index…'
+                          : 'Indexing failed · Check that this file contains selectable text'}
                     </small>
                   </div>
 
@@ -799,7 +907,7 @@ export default function App() {
                   <Files size={34} />
                   <b>No documents yet</b>
                   <p>
-                    Upload your first company document to get started.
+                    Upload a PDF, DOCX or TXT file. When its status is Ready, open AI Assistant and ask your first question.
                   </p>
                 </div>
               )}
@@ -831,26 +939,32 @@ export default function App() {
         </h3>
 
         <p>
-          Get answers grounded in your uploaded documents,
-          with source references.
+          Ask questions about your workspace files. Answers include page references so you can verify the information.
         </p>
 
-        {!messages.length && (
+        {!docs.some(document => document.status === 'ready') ? (
+          <div className="first-use-guide">
+            <p><strong>Start here</strong></p>
+            <ol>
+              <li>Open <b>Knowledge Base</b> and upload a PDF, Word or text file.</li>
+              <li>Wait until the file shows <b>Ready</b>.</li>
+              <li>Come back here and ask a question about it.</li>
+            </ol>
+            <button className="primary" onClick={() => setTab('docs')}>
+              <UploadCloud size={16} /> Go to Knowledge Base
+            </button>
+          </div>
+        ) : (
           <div className="suggestions">
-
             {[
-              'What is our leave policy?',
-              'Summarize the uploaded documents',
-              'What are the key security guidelines?'
+              'Summarize my uploaded documents',
+              'List the key requirements',
+              'Find deadlines and deliverables'
             ].map(s => (
-              <button
-                key={s}
-                onClick={() => setQuestion(s)}
-              >
+              <button key={s} onClick={() => setQuestion(s)}>
                 {s} <span>↗</span>
               </button>
             ))}
-
           </div>
         )}
 
@@ -883,29 +997,20 @@ export default function App() {
                     <MessageBody content={m.content} />
 
                     {m.sources?.length > 0 && (
-
-                      <div className="sources">
-
-                        <strong>Retrieved sources</strong>
-
-                        {m.sources.map((s, j) => (
-
-                          <div className="source" key={j}>
-
-                            <span>
-                              {s.filename} · page {s.page}
-                            </span>
-
-                            <p>
-                              {s.text.slice(0, 220)}…
-                            </p>
-
-                          </div>
-
-                        ))}
-
-                      </div>
-
+                      <details className="sources">
+                        <summary>
+                          <span>Sources</span>
+                          <span className="source-count">{m.sources.length} passages</span>
+                        </summary>
+                        <div className="source-list">
+                          {m.sources.map((source, j) => (
+                            <div className="source" key={j}>
+                              <span>{source.filename} · page {source.page}</span>
+                              <p>{source.text.slice(0, 180)}{source.text.length > 180 ? '…' : ''}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
 
                   </div>
