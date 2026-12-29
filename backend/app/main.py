@@ -43,7 +43,7 @@ from app.schemas import (
 )
 
 from app.services.rag import ingest, retrieve, warm_embedding_models
-from app.services.llm import answer_question
+from app.services.llm import answer_question, AIProviderError
 from app.services.vector_store import delete_document
 
 
@@ -459,11 +459,21 @@ async def chat(
     generation_started = time.perf_counter()
     try:
         response = await answer_question(body.question, contexts)
+    except AIProviderError as exc:
+        logger.warning(
+            "AI response unavailable (HTTP %s): %s",
+            exc.status_code,
+            exc
+        )
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc)
+        ) from exc
     except Exception:
-        logger.exception("AI response generation failed")
+        logger.exception("Unexpected AI response generation failure")
         raise HTTPException(
             502,
-            "The AI service could not generate an answer. Please retry."
+            "NexusAI encountered an unexpected AI generation error. Please retry."
         )
 
     generation_seconds = time.perf_counter() - generation_started
