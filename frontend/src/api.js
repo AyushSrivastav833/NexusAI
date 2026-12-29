@@ -1,7 +1,12 @@
 import axios from 'axios'
 
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
+
 const api = axios.create({
-  baseURL: 'https://nexusai-fpe8.onrender.com/api/v1'
+  baseURL: configuredApiUrl
+    ? configuredApiUrl.replace(/\/+$/, '')
+    : 'https://nexusai-fpe8.onrender.com/api/v1',
+  timeout: 45000
 })
 
 api.interceptors.request.use(config => {
