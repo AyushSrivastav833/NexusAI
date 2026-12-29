@@ -1,4 +1,4 @@
-
+import logging
 import uuid
 from functools import lru_cache
 
@@ -8,6 +8,8 @@ from pypdf import PdfReader
 from docx import Document as DocxDocument
 
 from app.services import vector_store
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache
@@ -22,6 +24,16 @@ def sparse_embedder():
     return SparseTextEmbedding(
         model_name="Qdrant/bm25"
     )
+
+
+def warm_embedding_models():
+    """Load retrieval models after startup so the first chat is not their cold start."""
+    try:
+        embedder()
+        sparse_embedder()
+        logger.info("Dense and sparse retrieval models are ready.")
+    except Exception:
+        logger.exception("Retrieval model warm-up failed; first request will retry.")
 
 
 def extract_pages(path: str, filename: str):
@@ -77,10 +89,7 @@ def ingest(
 
     for page, text in extract_pages(path, filename):
         for chunk in chunk_text(text):
-            records.append({
-                "text": chunk,
-                "page": page
-            })
+            records.append({"text": chunk, "page": page})
 
     if not records:
         raise ValueError(
@@ -88,25 +97,16 @@ def ingest(
         )
 
     texts = [record["text"] for record in records]
-
-    # Generate dense embeddings
     dense_vectors = [
         vector.tolist()
         for vector in embedder().embed(texts)
     ]
-
-    # Generate sparse embeddings
-    sparse_vectors = list(
-        sparse_embedder().embed(texts)
-    )
+    sparse_vectors = list(sparse_embedder().embed(texts))
 
     vector_store.ensure_collection(len(dense_vectors[0]))
 
     points = []
-
-    for record, dense, sparse in zip(
-        records, dense_vectors, sparse_vectors
-    ):
+    for record, dense, sparse in zip(records, dense_vectors, sparse_vectors):
         points.append(
             models.PointStruct(
                 id=str(uuid.uuid4()),
@@ -128,21 +128,27 @@ def ingest(
         )
 
     vector_store.upsert_chunks(points)
-
     return len(points)
 
 
 def retrieve(
     question: str,
     organization_id: str,
-    limit: int = 8
+    limit: int | None = None
 ):
-    # Generate dense query embedding
+    """Hybrid retrieval with document diversity so one file cannot dominate context."""
+    q = question.lower()
+    broad_intent = any(term in q for term in (
+        "summarize", "summary", "overview", "all documents",
+        "uploaded documents", "entire document", "across the documents",
+        "compare the documents", "what do the documents say"
+    ))
+
+    result_limit = limit or (18 if broad_intent else 10)
+
     dense_vector = next(
         embedder().query_embed(question)
     ).tolist()
-
-    # Generate sparse query embedding
     sparse_vector = next(
         sparse_embedder().query_embed(question)
     )
@@ -156,15 +162,36 @@ def retrieve(
         dense_vector,
         sparse_query,
         organization_id,
-        limit
+        result_limit
     )
 
-    return [
-        {
-            "text": hit.payload["text"],
-            "filename": hit.payload["filename"],
-            "page": hit.payload["page"],
+    selected = []
+    per_document = {}
+    seen_text = set()
+    per_document_cap = 4 if broad_intent else 3
+
+    for hit in hits:
+        payload = hit.payload or {}
+        text = (payload.get("text") or "").strip()
+        filename = payload.get("filename") or "Unknown document"
+        page = payload.get("page") or 1
+
+        if not text or text in seen_text:
+            continue
+
+        if per_document.get(filename, 0) >= per_document_cap:
+            continue
+
+        seen_text.add(text)
+        per_document[filename] = per_document.get(filename, 0) + 1
+        selected.append({
+            "text": text,
+            "filename": filename,
+            "page": page,
             "score": float(hit.score)
-        }
-        for hit in hits
-    ]
+        })
+
+        if len(selected) >= result_limit:
+            break
+
+    return selected
