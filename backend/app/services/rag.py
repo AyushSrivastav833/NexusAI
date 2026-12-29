@@ -144,7 +144,7 @@ def retrieve(
         "compare the documents", "what do the documents say"
     ))
 
-    result_limit = limit or (18 if broad_intent else 10)
+    result_limit = limit or (24 if broad_intent else 10)
 
     dense_vector = next(
         embedder().query_embed(question)
@@ -165,10 +165,8 @@ def retrieve(
         result_limit
     )
 
-    selected = []
-    per_document = {}
+    grouped_hits = {}
     seen_text = set()
-    per_document_cap = 4 if broad_intent else 3
 
     for hit in hits:
         payload = hit.payload or {}
@@ -179,19 +177,39 @@ def retrieve(
         if not text or text in seen_text:
             continue
 
-        if per_document.get(filename, 0) >= per_document_cap:
-            continue
-
         seen_text.add(text)
-        per_document[filename] = per_document.get(filename, 0) + 1
-        selected.append({
+        grouped_hits.setdefault(filename, []).append({
             "text": text,
             "filename": filename,
             "page": page,
             "score": float(hit.score)
         })
 
-        if len(selected) >= result_limit:
-            break
+    selected = []
+
+    if broad_intent:
+        # Round-robin by file: summaries cover multiple documents instead
+        # of allowing one long/high-scoring file to crowd out the others.
+        while len(selected) < result_limit and any(grouped_hits.values()):
+            for filename in list(grouped_hits):
+                if grouped_hits[filename] and len(selected) < result_limit:
+                    selected.append(grouped_hits[filename].pop(0))
+    else:
+        # For targeted questions, preserve the strongest ranking while
+        # keeping one document from filling every result slot.
+        per_document = {}
+        for filename in sorted(
+            grouped_hits,
+            key=lambda name: grouped_hits[name][0]["score"],
+            reverse=True
+        ):
+            for item in grouped_hits[filename]:
+                if per_document.get(filename, 0) >= 5:
+                    break
+                selected.append(item)
+                per_document[filename] = per_document.get(filename, 0) + 1
+
+        selected.sort(key=lambda item: item["score"], reverse=True)
+        selected = selected[:result_limit]
 
     return selected
