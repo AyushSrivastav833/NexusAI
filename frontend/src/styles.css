@@ -219,3 +219,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .message-list-item > div { flex: 1; min-width: 0; }
 .message-content strong { color: #263249; font-weight: 750; }
 .message-content code { padding: 2px 5px; border: 1px solid #e9eaf4; border-radius: 5px; color: #4d4fc3; background: #f5f5ff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+
+.message.assistant.failed .bubble {
+  border-color: #f4caca;
+  background: #fffafa;
+}
+.message.assistant.failed .bubble > b { color: #b54747; }
